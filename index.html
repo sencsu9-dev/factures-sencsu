@@ -2700,7 +2700,7 @@ var qrcode = function() {
 // ⚠️ REMPLACER par l'URL de VOTRE Web App Apps Script (celle qui finit par /exec)
 var API_URL = "https://script.google.com/macros/s/AKfycbzeWb2rh4RY-sAgQOkLXf95msAJHBdXq68HjieZgZyKS4xDp0KuD16uHiiX8hyWpbXXWg/exec";
 
-var APP_VERSION = "v112";   // repère de version visible (en-tête) pour confirmer le déploiement
+var APP_VERSION = "v115";   // repère de version visible (en-tête) pour confirmer le déploiement
 var APP = { auth:null, user:null, postes:[], regimes:{}, referentiels:{services:[],prestations:[],prix:{},parService:{}}, currentRegime:null };
 var LS_AUTH="sencsu_auth", LS_QUEUE="sencsu_queue", LS_BOOT="sencsu_boot";
 var deferredPrompt = null;
@@ -3295,8 +3295,13 @@ function openForm(regimeKey, keepAdmin, edition, sansAssistant){
     if(regimeKey==="SESAME"){ APP._cni_recto=""; APP._cni_verso=""; }
     else { APP._verifStatut=""; APP._verifMotif=""; APP._benef=null; }
     _wizMonter(regimeKey);
-    // Hors ligne : ni vérification ni scan possibles -> saisie directe des infos bénéficiaire
-    if(!navigator.onLine){ APP._verifStatut="manuel"; _wizEtape("infos"); }
+    // Hors ligne :
+    //  - régimes à vérification (classiques) : on BLOQUE, pas de saisie manuelle (attendre le réseau) ;
+    //  - autres (Sésame/Enfants) : saisie directe des infos bénéficiaire.
+    if(!navigator.onLine){
+      if(REGIMES_VERIF[regimeKey]){ APP._verifStatut=""; }
+      else { APP._verifStatut="manuel"; _wizEtape("infos"); }
+    }
   }
   // Bouton brouillon : masqué en mode Modifier
   var bb=$("btnBrouillon"); if(bb) bb.style.display=edition?"none":"";
@@ -3397,8 +3402,10 @@ function _blocVerifCSU(regimeKey){
   btn.addEventListener("click", function(){ _verifierCSU(regimeKey, inp, btn, msg, resultat, btnManuel); });
   inp.addEventListener("keydown", function(e){ if(e.key==="Enter"){ e.preventDefault(); btn.click(); } });
   ligne.appendChild(inp); ligne.appendChild(btn);
-  wrap.appendChild(ligne); wrap.appendChild(msg); wrap.appendChild(resultat); wrap.appendChild(btnManuel);
-  if(!navigator.onLine){ btn.disabled=true; msg.textContent="📴 Vérification indisponible hors ligne."; btnManuel.style.display="block"; }
+  // Régimes à vérification : la saisie manuelle n'est JAMAIS proposée (pas de contournement).
+  // On n'ajoute pas le bouton « Saisir les infos » ; btnManuel reste masqué.
+  wrap.appendChild(ligne); wrap.appendChild(msg); wrap.appendChild(resultat);
+  if(!navigator.onLine){ btn.disabled=true; msg.style.color="#c0392b"; msg.textContent="📴 Hors ligne : la vérification est indisponible. La facturation n'est possible qu'une fois le réseau revenu."; }
   return wrap;
 }
 
@@ -3445,20 +3452,25 @@ function _verifierCSU(regimeKey, inp, btn, msg, resultat, btnManuel){
   var code=(inp.value||"").trim().toUpperCase();
   resultat.innerHTML=""; btnManuel.style.display="none";
   if(!code){ msg.style.color="#c0392b"; msg.textContent="Entrez le code d'immatriculation."; return; }
-  if(!navigator.onLine){ msg.style.color="#c0392b"; msg.textContent="📴 Pas de réseau."; btnManuel.style.display="block"; return; }
+  if(!navigator.onLine){ msg.style.color="#c0392b"; msg.textContent="📴 Pas de réseau : vérification impossible. La facturation reste bloquée tant que le réseau n'est pas revenu."; APP._verifStatut=""; return; }
   btn.disabled=true; msg.style.color="#555"; msg.textContent="🔎 Vérification en cours…"; APP._verifStatut="";
   apiCall({ action:"verif_csu", email:APP.auth.email, pin:APP.auth.pin, regime:regimeKey, code:code })
     .then(function(res){
       btn.disabled=false;
       if(res.error){ msg.style.color="#c0392b"; msg.textContent="❌ "+res.error; return; }
       if(res.indisponible){
-        msg.style.color="#b9770e"; msg.textContent="⚠️ "+(res.erreur||"Service de vérification indisponible.");
-        btnManuel.style.display="block"; return;
+        // Service de vérification indisponible : on ATTEND, pas de saisie manuelle.
+        APP._verifStatut="";
+        msg.style.color="#c0392b"; msg.textContent="⚠️ "+(res.erreur||"Service de vérification indisponible.")+" Réessayez plus tard — la facturation n'est pas autorisée sans vérification.";
+        return;
       }
       if(!res.trouve){
-        APP._verifStatut=""; APP._verifMotif="";
-        msg.style.color="#b9770e"; msg.textContent="⚠️ "+(res.motif||"Aucun bénéficiaire pour ce code.")+" Vous pouvez saisir les informations manuellement.";
-        btnManuel.style.display="block"; return;
+        // Code absent du référentiel CSU = bénéficiaire NON ÉLIGIBLE : on BLOQUE la
+        // facturation et on n'autorise PAS la saisie manuelle (qui contournerait le contrôle).
+        APP._verifStatut="invalide"; APP._verifMotif=res.motif||"Bénéficiaire introuvable (non éligible) pour ce code.";
+        msg.style.color="#c0392b";
+        msg.textContent="⛔ "+(res.motif||"Aucun bénéficiaire éligible pour ce code.")+" Facturation non autorisée.";
+        btnManuel.style.display="none"; return;
       }
       msg.textContent="";
       var d=res.data||{}; APP._benef=d;
@@ -3474,8 +3486,8 @@ function _verifierCSU(regimeKey, inp, btn, msg, resultat, btnManuel){
         APP._verifStatut="invalide"; APP._verifMotif=res.motif||"Carte non valide.";
       }
     })
-    .catch(function(){ btn.disabled=false; msg.style.color="#b9770e";
-      msg.textContent="⚠️ Service injoignable."; btnManuel.style.display="block"; });
+    .catch(function(){ btn.disabled=false; msg.style.color="#c0392b"; APP._verifStatut="";
+      msg.textContent="⚠️ Service injoignable. Réessayez — la facturation n'est pas autorisée sans vérification."; });
 }
 
 // ══════════════ SCAN CNI (Plan Sésame) : caméra guidée recto+verso -> OCR MRZ -> remplissage ══════════════
@@ -3908,8 +3920,9 @@ function computeMontant(){
 function saveEntry(closeAfter){
   // Blocage facturation : régimes à vérification de couverture (sauf en mode Modifier)
   if(!APP._editMode && REGIMES_VERIF[APP.currentRegime]){
-    if(APP._verifStatut==="invalide"){ $("formErr").textContent="⛔ Facturation bloquée : "+(APP._verifMotif||"carte non valide."); return; }
-    if(APP._verifStatut!=="valide" && APP._verifStatut!=="manuel"){ $("formErr").textContent="Vérifiez d'abord le code d'immatriculation (ou choisissez « Saisir les infos »)."; return; }
+    if(APP._verifStatut==="invalide"){ $("formErr").textContent="⛔ Facturation bloquée : "+(APP._verifMotif||"bénéficiaire non éligible."); return; }
+    // Seul le statut « valide » autorise la facturation : pas de saisie manuelle pour ces régimes.
+    if(APP._verifStatut!=="valide"){ $("formErr").textContent="⛔ Facturation bloquée : vérifiez d'abord le code (un bénéficiaire éligible est requis)."; return; }
   }
   var regime=APP.regimes[APP.currentRegime], box=$("formFields"), missing=[], dateNaissance=null;
   function estChampActe(f){ return f.list==="services"||f.list==="prestations"||f.qte||f.pu||f.montant; }
