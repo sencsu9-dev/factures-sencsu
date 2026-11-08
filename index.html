@@ -2700,7 +2700,7 @@ var qrcode = function() {
 // ⚠️ REMPLACER par l'URL de VOTRE Web App Apps Script (celle qui finit par /exec)
 var API_URL = "https://script.google.com/macros/s/AKfycbzeWb2rh4RY-sAgQOkLXf95msAJHBdXq68HjieZgZyKS4xDp0KuD16uHiiX8hyWpbXXWg/exec";
 
-var APP_VERSION = "v115";   // repère de version visible (en-tête) pour confirmer le déploiement
+var APP_VERSION = "v116";   // repère de version visible (en-tête) pour confirmer le déploiement
 var APP = { auth:null, user:null, postes:[], regimes:{}, referentiels:{services:[],prestations:[],prix:{},parService:{}}, currentRegime:null };
 var LS_AUTH="sencsu_auth", LS_QUEUE="sencsu_queue", LS_BOOT="sencsu_boot";
 var deferredPrompt = null;
@@ -5723,13 +5723,13 @@ function _ctbVerifier(){
   if(!code){ msg.style.color="#c0392b"; msg.textContent="Entrez le code d'immatriculation."; return; }
   var dateRef=($("ctbDate")&&$("ctbDate").value)||APP._ctb.date||"";   // valider la carte À la date de prise en charge
   if(!dateRef){ msg.style.color="#c0392b"; msg.textContent="Indiquez d'abord la date de prise en charge."; return; }
-  if(!navigator.onLine){ msg.style.color="#b9770e"; msg.textContent="📴 Pas de réseau — saisie manuelle possible."; _ctbManuel(); return; }
+  if(!navigator.onLine){ _ctbPasVerifie(msg, "Pas de réseau — vérification impossible."); return; }
   var btn=$("ctbVerif"); btn.disabled=true; msg.style.color="#555"; msg.textContent="🔎 Vérification en cours…";
   apiCall({ action:"verif_csu", email:APP.auth.email, pin:APP.auth.pin, regime:APP._ctb.regime, code:code, date:dateRef })
     .then(function(res){ btn.disabled=false;
       if(res.error){ msg.style.color="#c0392b"; msg.textContent="❌ "+res.error; return; }
-      if(res.indisponible){ msg.style.color="#b9770e"; msg.textContent="⚠️ "+(res.erreur||"Service indisponible."); _ctbManuel(); return; }
-      if(!res.trouve){ msg.style.color="#b9770e"; msg.textContent="⚠️ "+(res.motif||"Aucun bénéficiaire pour ce code."); _ctbManuel(); return; }
+      if(res.indisponible){ _ctbPasVerifie(msg, (res.erreur||"Service de vérification indisponible.")); return; }
+      if(!res.trouve){ _ctbPasVerifie(msg, (res.motif||"Aucun bénéficiaire éligible pour ce code.")); return; }
       if(!res.valide){ msg.style.color="#c0392b"; msg.textContent="⛔ "+(res.motif||"Carte non valide — facturation bloquée."); return; }
       // Vérifier que le code appartient bien au régime choisi
       var attendu=_grpRegime(APP._ctb.regime);
@@ -5749,10 +5749,22 @@ function _ctbVerifier(){
       APP._ctb.benef=res.data||{}; APP._ctb.verifStatut="valide";
       _ctbRenderPatient(); _ctbRevele();
     })
-    .catch(function(){ btn.disabled=false; msg.style.color="#b9770e"; msg.textContent="⚠️ Service injoignable."; _ctbManuel(); });
+    .catch(function(){ btn.disabled=false; _ctbPasVerifie(msg, "Service injoignable."); });
+}
+
+// Échec/indisponibilité de vérification : pour les régimes à VÉRIFICATION on BLOQUE
+// (pas de saisie manuelle), pour les autres (Sésame/Enfants) la saisie manuelle reste possible.
+function _ctbPasVerifie(msg, texte){
+  APP._ctb.verifStatut="";
+  if(REGIMES_VERIF[APP._ctb.regime]){
+    msg.style.color="#c0392b"; msg.textContent="⛔ "+texte+" Facturation non autorisée sans vérification.";
+  } else {
+    msg.style.color="#b9770e"; msg.textContent="⚠️ "+texte; _ctbManuel();
+  }
 }
 
 function _ctbManuel(){
+  if(REGIMES_VERIF[APP._ctb.regime]) return;   // régimes à vérification : jamais de saisie manuelle
   var man=$("ctbManuelWrap"); if(!man || man._open) return; man._open=true;
   man.innerHTML='<div style="border-top:1px dashed #ddd;margin-top:10px;padding-top:10px">'+
     '<div style="font-size:12px;color:#777;margin-bottom:6px">Ou saisir les informations manuellement :</div>'+
@@ -5917,6 +5929,12 @@ function _ctbEnvoyerDossier(ctx){
 
 function _ctbValider(){
   var err=$("ctbErr"); if(err){ err.style.color="#c0392b"; err.textContent=""; }
+  // Régimes à vérification : la facturation n'est permise qu'avec une vérification RÉUSSIE
+  // (statut « valide »). Pas de saisie manuelle, pas de contournement — sauf en mode Modifier.
+  if(!APP._editFacture && REGIMES_VERIF[APP._ctb.regime] && APP._ctb.verifStatut!=="valide"){
+    if(err) err.textContent="⛔ Facturation bloquée : contrôlez d'abord l'éligibilité (un bénéficiaire éligible est requis).";
+    return;
+  }
   var date=$("ctbDate").value; if(!date){ if(err) err.textContent="Indiquez la date de prise en charge."; return; }
   var regime=APP._ctb.regime, dFR=_ctbDateFR(date), AF=_ctbActeFields();
   var patient={}, actes;
