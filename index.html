@@ -341,12 +341,8 @@
     <select id="pdfRegime" onchange="loadMois()"></select>
     <label>Mois</label>
     <select id="pdfMois"><option value="">— choisir un régime d'abord —</option></select>
-    <label>Format du fichier</label>
-    <div style="display:flex;gap:8px;margin-bottom:4px">
-      <button class="btn" id="btnGenPDF" onclick="genererFichier('pdf')" style="flex:1">📄 PDF</button>
-      <button class="btn secondary" id="btnGenXLSX" onclick="genererFichier('xlsx')" style="flex:1">📊 Excel</button>
-    </div>
-    <p style="font-size:11px;color:var(--text2);margin:0 0 8px">PDF : facture (page de garde) + liste nominative. Excel : deux onglets — « Page de garde » et « Liste nominative ».</p>
+    <button class="btn" id="btnGenFacture" onclick="choisirFormatFacture(function(fmt){ genererFichier(fmt); })">📄 Télécharger la facture</button>
+    <p style="font-size:11px;color:var(--text2);margin:6px 0 8px">À l'étape suivante, vous choisissez le format : PDF (facture + liste) ou Excel (deux onglets : page de garde et liste nominative).</p>
     <div class="err" id="pdfErr"></div>
     <div id="pdfResult" style="margin-top:16px;text-align:center;display:none">
       <p style="font-size:13px;color:var(--green)">✅ Le téléchargement a démarré</p>
@@ -2705,7 +2701,7 @@ var qrcode = function() {
 // ⚠️ REMPLACER par l'URL de VOTRE Web App Apps Script (celle qui finit par /exec)
 var API_URL = "https://script.google.com/macros/s/AKfycbzeWb2rh4RY-sAgQOkLXf95msAJHBdXq68HjieZgZyKS4xDp0KuD16uHiiX8hyWpbXXWg/exec";
 
-var APP_VERSION = "v118";   // repère de version visible (en-tête) pour confirmer le déploiement
+var APP_VERSION = "v119";   // repère de version visible (en-tête) pour confirmer le déploiement
 var APP = { auth:null, user:null, postes:[], regimes:{}, referentiels:{services:[],prestations:[],prix:{},parService:{}}, currentRegime:null };
 var LS_AUTH="sencsu_auth", LS_QUEUE="sencsu_queue", LS_BOOT="sencsu_boot";
 var deferredPrompt = null;
@@ -4098,6 +4094,26 @@ function loadMois(){
     .catch(function(e){ $("pdfErr").textContent="Erreur : "+(e&&e.message?e.message:e); });
 }
 
+// Petit modal : choisir le format (PDF ou Excel) avant de télécharger la facture.
+function choisirFormatFacture(cb){
+  var ov=document.createElement("div");
+  ov.style.cssText="position:fixed;inset:0;background:rgba(15,42,30,.55);z-index:10000;display:flex;align-items:center;justify-content:center;padding:20px";
+  ov.onclick=function(e){ if(e.target===ov) fermer(); };
+  var box=document.createElement("div");
+  box.style.cssText="background:var(--card,#fff);border-radius:16px;padding:20px;max-width:340px;width:100%;box-shadow:0 12px 44px rgba(0,0,0,.28)";
+  var t=document.createElement("div"); t.textContent="Choisir le format"; t.style.cssText="font-weight:700;font-size:16px;color:var(--green);margin-bottom:4px";
+  var st=document.createElement("div"); st.textContent="Dans quel format télécharger la facture ?"; st.style.cssText="font-size:13px;color:var(--text2);margin-bottom:16px";
+  var bPdf=document.createElement("button"); bPdf.type="button"; bPdf.className="btn"; bPdf.innerHTML="📄 PDF"; bPdf.style.cssText="width:100%;margin-bottom:10px";
+  var bXls=document.createElement("button"); bXls.type="button"; bXls.className="btn secondary"; bXls.innerHTML="📊 Excel"; bXls.style.cssText="width:100%;margin-bottom:10px";
+  var bAnn=document.createElement("button"); bAnn.type="button"; bAnn.textContent="Annuler"; bAnn.style.cssText="width:100%;padding:10px;border:1px solid #ddd;border-radius:10px;background:none;color:var(--text2);font-size:14px";
+  function fermer(){ if(ov.parentNode) ov.parentNode.removeChild(ov); }
+  bPdf.onclick=function(){ fermer(); cb("pdf"); };
+  bXls.onclick=function(){ fermer(); cb("xlsx"); };
+  bAnn.onclick=fermer;
+  box.appendChild(t); box.appendChild(st); box.appendChild(bPdf); box.appendChild(bXls); box.appendChild(bAnn);
+  ov.appendChild(box); document.body.appendChild(ov);
+}
+
 function genererFichier(fmt){
   fmt = (fmt==="xlsx") ? "xlsx" : "pdf";
   var regime=$("pdfRegime").value, mois=$("pdfMois").value;
@@ -4105,11 +4121,10 @@ function genererFichier(fmt){
   if(!mois){ $("pdfErr").textContent="Choisissez un mois."; return; }
   if(!navigator.onLine){ $("pdfErr").textContent="📴 Connexion internet requise pour générer le fichier."; return; }
   $("pdfErr").textContent=""; $("pdfResult").style.display="none";
-  var bPdf=$("btnGenPDF"), bXls=$("btnGenXLSX");
-  var btn = (fmt==="xlsx") ? bXls : bPdf;
-  var libBtn = btn.innerHTML;
-  bPdf.disabled=true; bXls.disabled=true; btn.innerHTML="⏳ Génération...";
-  var restaurer=function(){ bPdf.disabled=false; bXls.disabled=false; btn.innerHTML=libBtn; };
+  var btn=$("btnGenFacture");
+  var libBtn = btn ? btn.innerHTML : "";
+  if(btn){ btn.disabled=true; btn.innerHTML="⏳ Génération ("+(fmt==="xlsx"?"Excel":"PDF")+")…"; }
+  var restaurer=function(){ if(btn){ btn.disabled=false; btn.innerHTML=libBtn; } };
 
   apiCall({ action:"pdf", email:APP.auth.email, pin:APP.auth.pin, regime:regime, moisKey:mois, format:fmt })
     .then(function(res){
@@ -4888,14 +4903,10 @@ function _mfRenderBenefs(){
   head.innerHTML="<div style='font-size:13px;color:#555'><b>"+(mf.total.count||0)+"</b> facture(s) · Total : <b style='color:var(--green)'>"+_fmtF(mf.total.montant||0)+" F</b></div>"+
                  "<div style='font-size:12px;color:#777;margin-top:3px'>Taux de couverture : <b>"+_tauxTexte(mf.regime)+"</b></div>";
   if((mf.total.count||0)>0){
-    var rowDl=document.createElement("div");
-    rowDl.style.cssText="display:flex;gap:8px;margin-top:10px";
-    var bDl=document.createElement("button"); bDl.type="button"; bDl.className="btn"; bDl.textContent="📄 PDF";
-    bDl.style.cssText="flex:1"; bDl.onclick=function(){ _mfTelechargerFacture(bDl,"pdf"); };
-    var bXl=document.createElement("button"); bXl.type="button"; bXl.className="btn secondary"; bXl.textContent="📊 Excel";
-    bXl.style.cssText="flex:1"; bXl.onclick=function(){ _mfTelechargerFacture(bXl,"xlsx"); };
-    rowDl.appendChild(bDl); rowDl.appendChild(bXl);
-    head.appendChild(rowDl);
+    var bDl=document.createElement("button"); bDl.type="button"; bDl.className="btn"; bDl.textContent="📄 Télécharger la facture";
+    bDl.style.cssText="width:100%;margin-top:10px";
+    bDl.onclick=function(){ choisirFormatFacture(function(fmt){ _mfTelechargerFacture(bDl,fmt); }); };
+    head.appendChild(bDl);
   }
   body.appendChild(head);
 
