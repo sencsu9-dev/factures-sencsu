@@ -341,7 +341,12 @@
     <select id="pdfRegime" onchange="loadMois()"></select>
     <label>Mois</label>
     <select id="pdfMois"><option value="">— choisir un régime d'abord —</option></select>
-    <button class="btn" id="btnGenPDF" onclick="genererPDF()">📄 Générer le PDF</button>
+    <label>Format du fichier</label>
+    <div style="display:flex;gap:8px;margin-bottom:4px">
+      <button class="btn" id="btnGenPDF" onclick="genererFichier('pdf')" style="flex:1">📄 PDF</button>
+      <button class="btn secondary" id="btnGenXLSX" onclick="genererFichier('xlsx')" style="flex:1">📊 Excel</button>
+    </div>
+    <p style="font-size:11px;color:var(--text2);margin:0 0 8px">PDF : facture (page de garde) + liste nominative. Excel : deux onglets — « Page de garde » et « Liste nominative ».</p>
     <div class="err" id="pdfErr"></div>
     <div id="pdfResult" style="margin-top:16px;text-align:center;display:none">
       <p style="font-size:13px;color:var(--green)">✅ Le téléchargement a démarré</p>
@@ -2700,7 +2705,7 @@ var qrcode = function() {
 // ⚠️ REMPLACER par l'URL de VOTRE Web App Apps Script (celle qui finit par /exec)
 var API_URL = "https://script.google.com/macros/s/AKfycbzeWb2rh4RY-sAgQOkLXf95msAJHBdXq68HjieZgZyKS4xDp0KuD16uHiiX8hyWpbXXWg/exec";
 
-var APP_VERSION = "v116";   // repère de version visible (en-tête) pour confirmer le déploiement
+var APP_VERSION = "v118";   // repère de version visible (en-tête) pour confirmer le déploiement
 var APP = { auth:null, user:null, postes:[], regimes:{}, referentiels:{services:[],prestations:[],prix:{},parService:{}}, currentRegime:null };
 var LS_AUTH="sencsu_auth", LS_QUEUE="sencsu_queue", LS_BOOT="sencsu_boot";
 var deferredPrompt = null;
@@ -4093,17 +4098,22 @@ function loadMois(){
     .catch(function(e){ $("pdfErr").textContent="Erreur : "+(e&&e.message?e.message:e); });
 }
 
-function genererPDF(){
+function genererFichier(fmt){
+  fmt = (fmt==="xlsx") ? "xlsx" : "pdf";
   var regime=$("pdfRegime").value, mois=$("pdfMois").value;
   if(!regime){ $("pdfErr").textContent="Choisissez un régime."; return; }
   if(!mois){ $("pdfErr").textContent="Choisissez un mois."; return; }
-  if(!navigator.onLine){ $("pdfErr").textContent="📴 Connexion internet requise pour générer le PDF."; return; }
+  if(!navigator.onLine){ $("pdfErr").textContent="📴 Connexion internet requise pour générer le fichier."; return; }
   $("pdfErr").textContent=""; $("pdfResult").style.display="none";
-  $("btnGenPDF").disabled=true; $("btnGenPDF").textContent="⏳ Génération en cours...";
+  var bPdf=$("btnGenPDF"), bXls=$("btnGenXLSX");
+  var btn = (fmt==="xlsx") ? bXls : bPdf;
+  var libBtn = btn.innerHTML;
+  bPdf.disabled=true; bXls.disabled=true; btn.innerHTML="⏳ Génération...";
+  var restaurer=function(){ bPdf.disabled=false; bXls.disabled=false; btn.innerHTML=libBtn; };
 
-  apiCall({ action:"pdf", email:APP.auth.email, pin:APP.auth.pin, regime:regime, moisKey:mois, format:"pdf" })
+  apiCall({ action:"pdf", email:APP.auth.email, pin:APP.auth.pin, regime:regime, moisKey:mois, format:fmt })
     .then(function(res){
-      $("btnGenPDF").disabled=false; $("btnGenPDF").textContent="📄 Générer le PDF";
+      restaurer();
       if(res.error){ $("pdfErr").textContent=res.error; return; }
       var filesB64=(res.files||[]).filter(function(f){ return f.base64; });
       if(filesB64.length>1){
@@ -4118,13 +4128,13 @@ function genererPDF(){
         $("pdfResult").style.display="block"; $("pdfResult").innerHTML=html;
         toast("✅ "+filesB64.length+" fichiers prêts");
       } else if(res.base64){
-        telechargerBase64(res.base64, res.filename||"liste.pdf");
+        telechargerBase64(res.base64, res.filename||(fmt==="xlsx"?"liste.xlsx":"liste.pdf"));
         $("pdfResult").style.display="block";
-        toast("✅ PDF téléchargé !");
+        toast(fmt==="xlsx"?"✅ Excel téléchargé !":"✅ PDF téléchargé !");
       } else { $("pdfErr").textContent="Réponse inattendue du serveur."; }
     })
     .catch(function(e){
-      $("btnGenPDF").disabled=false; $("btnGenPDF").textContent="📄 Générer le PDF";
+      restaurer();
       $("pdfErr").textContent="Erreur : "+(e&&e.message?e.message:e);
     });
 }
@@ -4843,19 +4853,22 @@ function ouvrirMoisFacture(regime, moisKey, label){
 
 function _tauxTexte(regime){ return Math.round(_tauxCSUClient(regime)*100)+"%"; }
 
-function _mfTelechargerFacture(btn){
+function _mfTelechargerFacture(btn, fmt){
   var mf=APP._mf; if(!mf) return;
+  fmt = (fmt==="xlsx") ? "xlsx" : "pdf";
   if(!navigator.onLine){ toast("📴 Connexion requise pour le téléchargement."); return; }
+  var lib = btn ? btn.textContent : "";
   if(btn){ btn.disabled=true; btn.textContent="⏳ Génération…"; }
-  apiCall({ action:"pdf", email:APP.auth.email, pin:APP.auth.pin, regime:mf.regime, moisKey:mf.moisKey, format:"pdf" })
+  apiCall({ action:"pdf", email:APP.auth.email, pin:APP.auth.pin, regime:mf.regime, moisKey:mf.moisKey, format:fmt })
     .then(function(res){
-      if(btn){ btn.disabled=false; btn.textContent="📄 Télécharger la facture"; }
+      if(btn){ btn.disabled=false; btn.textContent=lib; }
       if(res.error){ toast("❌ "+res.error); return; }
+      var ext = (fmt==="xlsx") ? "liste.xlsx" : "facture.pdf";
       var files=(res.files||[]).filter(function(f){ return f.base64; });
-      if(files.length){ files.forEach(function(f){ telechargerBase64(f.base64, f.filename||"facture.pdf"); }); toast("✅ "+files.length+" fichier(s) téléchargé(s)"); }
-      else if(res.base64){ telechargerBase64(res.base64, res.filename||"facture.pdf"); toast("✅ Facture téléchargée"); }
+      if(files.length){ files.forEach(function(f){ telechargerBase64(f.base64, f.filename||ext); }); toast("✅ "+files.length+" fichier(s) téléchargé(s)"); }
+      else if(res.base64){ telechargerBase64(res.base64, res.filename||ext); toast(fmt==="xlsx"?"✅ Excel téléchargé":"✅ Facture téléchargée"); }
       else toast("❌ Réponse inattendue du serveur.");
-    }).catch(function(){ if(btn){ btn.disabled=false; btn.textContent="📄 Télécharger la facture"; } toast("❌ Erreur réseau."); });
+    }).catch(function(){ if(btn){ btn.disabled=false; btn.textContent=lib; } toast("❌ Erreur réseau."); });
 }
 
 function _mfRenderBenefs(){
@@ -4875,9 +4888,14 @@ function _mfRenderBenefs(){
   head.innerHTML="<div style='font-size:13px;color:#555'><b>"+(mf.total.count||0)+"</b> facture(s) · Total : <b style='color:var(--green)'>"+_fmtF(mf.total.montant||0)+" F</b></div>"+
                  "<div style='font-size:12px;color:#777;margin-top:3px'>Taux de couverture : <b>"+_tauxTexte(mf.regime)+"</b></div>";
   if((mf.total.count||0)>0){
-    var bDl=document.createElement("button"); bDl.type="button"; bDl.className="btn"; bDl.textContent="📄 Télécharger la facture";
-    bDl.style.cssText="width:100%;margin-top:10px"; bDl.onclick=function(){ _mfTelechargerFacture(bDl); };
-    head.appendChild(bDl);
+    var rowDl=document.createElement("div");
+    rowDl.style.cssText="display:flex;gap:8px;margin-top:10px";
+    var bDl=document.createElement("button"); bDl.type="button"; bDl.className="btn"; bDl.textContent="📄 PDF";
+    bDl.style.cssText="flex:1"; bDl.onclick=function(){ _mfTelechargerFacture(bDl,"pdf"); };
+    var bXl=document.createElement("button"); bXl.type="button"; bXl.className="btn secondary"; bXl.textContent="📊 Excel";
+    bXl.style.cssText="flex:1"; bXl.onclick=function(){ _mfTelechargerFacture(bXl,"xlsx"); };
+    rowDl.appendChild(bDl); rowDl.appendChild(bXl);
+    head.appendChild(rowDl);
   }
   body.appendChild(head);
 
