@@ -2701,7 +2701,7 @@ var qrcode = function() {
 // ⚠️ REMPLACER par l'URL de VOTRE Web App Apps Script (celle qui finit par /exec)
 var API_URL = "https://script.google.com/macros/s/AKfycbzeWb2rh4RY-sAgQOkLXf95msAJHBdXq68HjieZgZyKS4xDp0KuD16uHiiX8hyWpbXXWg/exec";
 
-var APP_VERSION = "v121";   // repère de version visible (en-tête) pour confirmer le déploiement
+var APP_VERSION = "v123";   // repère de version visible (en-tête) pour confirmer le déploiement
 var APP = { auth:null, user:null, postes:[], regimes:{}, referentiels:{services:[],prestations:[],prix:{},parService:{}}, currentRegime:null };
 var LS_AUTH="sencsu_auth", LS_QUEUE="sencsu_queue", LS_BOOT="sencsu_boot";
 var deferredPrompt = null;
@@ -3918,6 +3918,27 @@ function computeMontant(){
   if(qte&&pu&&mt){ var q=parseFloat(qte.value), p=parseFloat(pu.value); if(!isNaN(q)&&!isNaN(p)) mt.value=q*p; }
 }
 
+// Contrôle de l'année de la date de prise en charge. Accepte "yyyy-mm-dd" ou "dd/mm/yyyy".
+// Retourne {status:"ok"|"warn"|"block", msg}. Règles :
+//  • date/année future ou ≥ 2 ans en arrière → bloquant
+//  • 1 an en arrière → alerte (l'agent peut confirmer pour conserver)
+//  • année en cours → OK
+function _pecDateCheck(v){
+  v=String(v||"").trim(); if(!v) return {status:"ok"};
+  var m, y, mo, da;
+  if((m=v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))){ y=+m[1]; mo=+m[2]; da=+m[3]; }
+  else if((m=v.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})/))){ da=+m[1]; mo=+m[2]; y=+m[3]; }
+  else return {status:"ok"};
+  var d=new Date(y, mo-1, da); var auj=new Date(); auj.setHours(0,0,0,0);
+  var yNow=auj.getFullYear();
+  var jmA=("0"+da).slice(-2)+"/"+("0"+mo).slice(-2)+"/"+y;
+  if(d>auj) return {status:"block", msg:"⛔ Date de prise en charge dans le futur ("+jmA+"). Corrigez la date."};
+  var diff=yNow-y;
+  if(diff>=2) return {status:"block", msg:"⛔ Année trop ancienne : "+y+" ("+diff+" ans en arrière). Corrigez la date de prise en charge."};
+  if(diff===1) return {status:"warn", msg:"⚠️ La date de prise en charge est de "+y+" (l'an dernier).\nEst-ce bien volontaire ?\n\nOK = conserver cette date   •   Annuler = corriger"};
+  return {status:"ok"};
+}
+
 function saveEntry(closeAfter){
   // Blocage facturation : régimes à vérification de couverture (sauf en mode Modifier)
   if(!APP._editMode && REGIMES_VERIF[APP.currentRegime]){
@@ -3947,6 +3968,9 @@ function saveEntry(closeAfter){
     patient[f.name]=val; if(f.req && !val) missing.push(f.name);
   });
   if(missing.length){ $("formErr").textContent="Champs obligatoires manquants : "+missing.join(", "); return; }
+  if(datePrise){ var _pc=_pecDateCheck(datePrise);
+    if(_pc.status==="block"){ $("formErr").textContent=_pc.msg; return; }
+    if(_pc.status==="warn" && !confirm(_pc.msg)){ $("formErr").textContent="Corrigez la date de prise en charge."; return; } }
   if(dateNaissance){
     // Âge calculé à la DATE DE PRISE EN CHARGE (l'âge au moment des soins), sinon aujourd'hui
     var age=calculerAge(dateNaissance, datePrise);
@@ -5991,6 +6015,9 @@ function _ctbValider(){
     return;
   }
   var date=$("ctbDate").value; if(!date){ if(err) err.textContent="Indiquez la date de prise en charge."; return; }
+  var _pc=_pecDateCheck(date);
+  if(_pc.status==="block"){ if(err) err.textContent=_pc.msg; return; }
+  if(_pc.status==="warn" && !confirm(_pc.msg)){ if(err) err.textContent="Corrigez la date de prise en charge."; return; }
   var regime=APP._ctb.regime, dFR=_ctbDateFR(date), AF=_ctbActeFields();
   var patient={}, actes;
   if(_ctbIsEnfant()){
