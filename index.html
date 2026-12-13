@@ -2699,9 +2699,9 @@ var qrcode = function() {
 <script>
 // ══════════════ CONFIGURATION ══════════════
 // ⚠️ REMPLACER par l'URL de VOTRE Web App Apps Script (celle qui finit par /exec)
-var API_URL = "https://script.google.com/macros/s/AKfycbzeWb2rh4RY-sAgQOkLXf95msAJHBdXq68HjieZgZyKS4xDp0KuD16uHiiX8hyWpbXXWg/exec";
+var API_URL = "___URL_WEBAPP_EXEC___";
 
-var APP_VERSION = "v119";   // repère de version visible (en-tête) pour confirmer le déploiement
+var APP_VERSION = "v120";   // repère de version visible (en-tête) pour confirmer le déploiement
 var APP = { auth:null, user:null, postes:[], regimes:{}, referentiels:{services:[],prestations:[],prix:{},parService:{}}, currentRegime:null };
 var LS_AUTH="sencsu_auth", LS_QUEUE="sencsu_queue", LS_BOOT="sencsu_boot";
 var deferredPrompt = null;
@@ -4866,6 +4866,32 @@ function ouvrirMoisFacture(regime, moisKey, label){
     }).catch(function(){ hideLoader(); toast("❌ Erreur réseau."); });
 }
 
+// Signature d'un bénéficiaire pour le retrouver après un rechargement du mois.
+function _mfBenefKey(B, D){
+  return [ (B&&B.code)||"", (B&&B.nom)||"", (B&&B.prenom)||"", (D&&D.date)||"" ].join("~").toLowerCase().trim();
+}
+// Après une modification : recharge le mois puis ROUVRE LE DÉTAIL du patient modifié
+// (au lieu de repartir sur la liste du mois / l'accueil). Repli sur la liste si introuvable.
+function _mfRouvrirApresModif(ef){
+  if(!ef || !ef.regime){ showScreen("screenHome"); return; }
+  if(!navigator.onLine){ toast("📴 Connexion requise."); return; }
+  showLoader("Chargement…", ef.label);
+  apiCall({ action:"factures_liste", email:APP.auth.email, pin:APP.auth.pin, regime:ef.regime, moisKey:ef.moisKey })
+    .then(function(res){
+      hideLoader();
+      if(res.error){ toast("❌ "+res.error); showScreen("screenHome"); return; }
+      APP._mf={ regime:ef.regime, moisKey:ef.moisKey, label:ef.label, dates:res.dates||[], total:res.total||{count:0,montant:0}, envoi:res.envoi||{statut:""}, rejets:res.rejets||[] };
+      var cible=null;
+      if(ef.benefKey){
+        (APP._mf.dates||[]).forEach(function(D,di){ (D.benefs||[]).forEach(function(B,bi){
+          if(!cible && _mfBenefKey(B,D)===ef.benefKey){ cible={di:di,bi:bi}; }
+        }); });
+      }
+      if(cible){ consulterBenef(cible.di, cible.bi); }   // retour sur le détail du patient
+      else { _mfRenderBenefs(); }                         // sinon : liste des patients du mois
+    }).catch(function(){ hideLoader(); toast("❌ Erreur réseau."); showScreen("screenHome"); });
+}
+
 function _tauxTexte(regime){ return Math.round(_tauxCSUClient(regime)*100)+"%"; }
 
 function _mfTelechargerFacture(btn, fmt){
@@ -5256,11 +5282,11 @@ function modifierFacture(di, bi){
   // Formulaire fluide (identique à la facturation) pour les régimes concernés
   if(_ctbEstFluide(mf.regime)){
     openContributif(mf.regime, _ctbPrefillBenef(mf.regime, D, B));
-    APP._editFacture={ regime:mf.regime, moisKey:mf.moisKey, label:mf.label, poste:mf.poste, ids:ids, refs:refs };
+    APP._editFacture={ regime:mf.regime, moisKey:mf.moisKey, label:mf.label, poste:mf.poste, ids:ids, refs:refs, benefKey:_mfBenefKey(B,D) };
     var ti=$("contribTitle"); if(ti) ti.textContent="✏️ Corriger — "+(((B.prenom||"")+" "+(B.nom||"")).trim()||ti.textContent);
     return;
   }
-  APP._editFacture={ regime:mf.regime, moisKey:mf.moisKey, label:mf.label, poste:mf.poste, ids:ids, refs:refs };
+  APP._editFacture={ regime:mf.regime, moisKey:mf.moisKey, label:mf.label, poste:mf.poste, ids:ids, refs:refs, benefKey:_mfBenefKey(B,D) };
   openForm(mf.regime, false, true);   // edition=true : formulaire seul, pas d'assistant
   _prefillEdition(B);
 }
@@ -5379,7 +5405,7 @@ function _enregistrerModification(patient, actes, poste){
   function finir(){
     APP._saving=false; APP._editMode=false; APP._editFacture=null;
     var bv=$("btnValiderPatient"); if(bv) bv.textContent="💾 Valider le patient";
-    if(ef.regime) ouvrirMoisFacture(ef.regime, ef.moisKey, ef.label); else showScreen("screenHome");
+    _mfRouvrirApresModif(ef);   // retour sur le détail du patient modifié
   }
   showLoader("Enregistrement des modifications…");
   apiCall({ action:"facture_modifier", email:APP.auth.email, pin:APP.auth.pin,
@@ -5437,7 +5463,7 @@ function retirerPrestation(di, bi, pi){
   apiCall(_supp)
     .then(function(res){ if(res.error){ hideLoader(); toast("❌ "+res.error); return; }
       // Par n° de ligne : les numéros des autres lignes ont pu se décaler -> on recharge le mois
-      if(_parLigne){ hideLoader(); toast("✖ Prestation retirée"); ouvrirMoisFacture(mf.regime, mf.moisKey, mf.label); return; }
+      if(_parLigne){ hideLoader(); toast("✖ Prestation retirée"); _mfRouvrirApresModif({regime:mf.regime, moisKey:mf.moisKey, label:mf.label, benefKey:_mfBenefKey(B,D)}); return; }
       B.prestations.splice(pi,1);
       B.montant=0; B.forfait=0;
       B.prestations.forEach(function(p){ B.montant+=(p.montant||0); if((p.montant||0)>B.forfait) B.forfait=(p.montant||0); });
@@ -6070,7 +6096,7 @@ function _ctbSaveEdit(patient, actes, poste, acteFields){
   if(!navigator.onLine){ APP._saving=false; setErr("📴 Connexion requise pour enregistrer la correction."); return; }
   var entries=actes.map(function(acte){ var data={}; Object.keys(patient).forEach(function(k){ data[k]=patient[k]; }); Object.keys(acte).forEach(function(k){ data[k]=acte[k]; });
     return { id:uid(), regime:regime, poste:poste, data:data }; });
-  function finir(){ APP._saving=false; APP._editFacture=null; if(ef.regime) ouvrirMoisFacture(ef.regime, ef.moisKey, ef.label); else showScreen("screenHome"); }
+  function finir(){ APP._saving=false; var _ef=ef; APP._editFacture=null; _mfRouvrirApresModif(_ef); }
   showLoader("Enregistrement de la correction…");
   apiCall({ action:"facture_modifier", email:APP.auth.email, pin:APP.auth.pin,
             regime:regime, moisKey:ef.moisKey||"", ids:JSON.stringify(ef.ids||[]), refs:JSON.stringify(ef.refs||[]), entries:JSON.stringify(entries) })
