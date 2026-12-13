@@ -2701,7 +2701,7 @@ var qrcode = function() {
 // ⚠️ REMPLACER par l'URL de VOTRE Web App Apps Script (celle qui finit par /exec)
 var API_URL = "https://script.google.com/macros/s/AKfycbzeWb2rh4RY-sAgQOkLXf95msAJHBdXq68HjieZgZyKS4xDp0KuD16uHiiX8hyWpbXXWg/exec";
 
-var APP_VERSION = "v120";   // repère de version visible (en-tête) pour confirmer le déploiement
+var APP_VERSION = "v121";   // repère de version visible (en-tête) pour confirmer le déploiement
 var APP = { auth:null, user:null, postes:[], regimes:{}, referentiels:{services:[],prestations:[],prix:{},parService:{}}, currentRegime:null };
 var LS_AUTH="sencsu_auth", LS_QUEUE="sencsu_queue", LS_BOOT="sencsu_boot";
 var deferredPrompt = null;
@@ -5656,7 +5656,7 @@ function _ctbRenderPatient(){
       '</div>'+
       _ctbF("ctbeExtraitNo","N° carnet / N° Extrait / N° PEV",e.extraitNo)+
       _ctbF("ctbeRegistre","N° dans le registre",e.registre)+
-      _ctbF("ctbeTel","N° Téléphone du parent",e.tel,"tel")+
+      _ctbF("ctbeTel","N° Téléphone du parent *",e.tel,"tel")+
       '<input id="ctbeFile" type="file" accept="image/*" style="display:none">'+
       '</div>';
     $("ctbeCam").onclick=function(){ _cameraUneImage({ titre:"Extrait de naissance" }, function(b64){ APP._dossier_extrait=b64; _ctbRenderPatient(); }); };
@@ -5682,7 +5682,7 @@ function _ctbRenderPatient(){
         '<div style="flex:0 0 90px"><label style="font-size:12px;color:#555;display:block;margin-top:8px">Sexe</label><select id="ctbsSexe" style="width:100%;padding:11px 10px;border:1px solid #d4dde2;border-radius:9px"><option value="">—</option><option value="H"'+(b.sexe==="H"?" selected":"")+'>H</option><option value="F"'+(b.sexe==="F"?" selected":"")+'>F</option></select></div>'+
       '</div>'+
       _ctbF("ctbsCni","N° CNI",b.cni)+
-      _ctbF("ctbsTel","N° Téléphone",b.telephone,"tel")+
+      _ctbF("ctbsTel","N° Téléphone *",b.telephone,"tel")+
       '</div>';
     $("ctbsScan").onclick=function(){ APP._cni_recto=""; APP._cni_verso=""; _ouvrirCameraCNI(function(){ _ctbLireCNI(); }); };
     $("ctbsImp").onclick=function(){ _ctbImportCNI(); };
@@ -6006,6 +6006,8 @@ function _ctbValider(){
     patient["Sexe (M/F)"]=$("ctbeSexe").value||"";
     patient["N° Matricule / Extrait naissance"]=($("ctbeExtraitNo").value||"").trim();
     patient["N° Téléphone"]=($("ctbeTel").value||"").trim();
+    // Téléphone OBLIGATOIRE (Enfants de moins de 5 ans) : numéro du parent.
+    if(patient["N° Téléphone"].replace(/\D/g,"").length<9){ if(err) err.textContent="⛔ Le numéro de téléphone du parent est obligatoire (9 chiffres)."; return; }
     patient["Date de prise en charge"]=dFR;
     patient["Forfait"]="Forfait PS 1400";
     patient["Montant Total"]=String(_ENF_FORFAIT);
@@ -6040,6 +6042,8 @@ function _ctbValider(){
     patient["Sexe (H/F)"]=sexeVal;
     patient["N° CNI"]=cniVal;
     patient["N° Téléphone"]=($("ctbsTel").value||"").trim();
+    // Téléphone OBLIGATOIRE (Plan Sésame).
+    if(patient["N° Téléphone"].replace(/\D/g,"").length<9){ if(err) err.textContent="⛔ Le numéro de téléphone est obligatoire (9 chiffres)."; return; }
     patient["Date de prise en charge"]=dFR;
     APP._ctb.benef={ _sesame:true, prenom:pr, nom:no, naissance:naissISO, naissanceFR:patient["Date de naissance"], sexe:patient["Sexe (H/F)"], cni:patient["N° CNI"], telephone:patient["N° Téléphone"], photo:APP._cni_recto||"" };
     actes=lignesS.map(function(l){ var a={}; if(AF.presta) a[AF.presta.name]=l.presta; if(AF.qte) a[AF.qte.name]=String(l.qte); if(AF.pu) a[AF.pu.name]=String(l.pu); if(AF.mt) a[AF.mt.name]=String(Math.round(l.qte*l.pu)); return a; });
