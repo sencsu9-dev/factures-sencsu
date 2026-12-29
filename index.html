@@ -396,6 +396,27 @@
   <div class="loader-msg" id="loaderMsg">Chargement...</div>
   <div class="loader-sub" id="loaderSub"></div></div></div>
 
+<!-- Scanner QR (dos de la carte) -->
+<div id="qrScanner" style="display:none;position:fixed;inset:0;z-index:10000;background:#000;flex-direction:column">
+  <div style="display:flex;align-items:center;justify-content:space-between;padding:14px;color:#fff;background:rgba(0,0,0,.6)">
+    <div style="font-weight:700;font-size:15px">📷 Scanner le QR de la carte</div>
+    <button type="button" onclick="_fermerScanQR()" style="background:rgba(255,255,255,.18);color:#fff;border:none;border-radius:8px;width:38px;height:38px;font-size:18px">✕</button>
+  </div>
+  <div style="flex:1;position:relative;overflow:hidden;min-height:0">
+    <video id="qrVideo" playsinline muted style="width:100%;height:100%;object-fit:cover;display:block"></video>
+    <div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none">
+      <div style="width:72vw;max-width:300px;height:72vw;max-height:300px;border:3px solid #1a7a4a;border-radius:16px;box-shadow:0 0 0 2000px rgba(0,0,0,.45)"></div>
+    </div>
+  </div>
+  <div id="qrScanMsg" style="color:#fff;text-align:center;padding:12px;font-size:14px;background:rgba(0,0,0,.6)">Placez le QR au dos de la carte dans le cadre…</div>
+  <div style="padding:12px 12px 20px;background:rgba(0,0,0,.6);text-align:center;display:flex;flex-direction:column;gap:10px;align-items:stretch">
+    <button type="button" id="qrPhotoBtn" onclick="_scanQRPhoto()" style="background:#1a7a4a;color:#fff;border:none;border-radius:10px;padding:13px 18px;font-weight:700;font-size:15px">📸 Prendre une photo du QR</button>
+    <button type="button" onclick="_fermerScanQR()" style="background:#fff;color:#1a7a4a;border:none;border-radius:10px;padding:13px 18px;font-weight:700;font-size:15px">⌨️ Saisir le code à la main</button>
+  </div>
+</div>
+<input type="file" id="qrFile" accept="image/*" capture="environment" style="display:none">
+<canvas id="qrCanvas" style="display:none"></canvas>
+
 <script id="qrlib">
 //---------------------------------------------------------------------
 //
@@ -2701,12 +2722,147 @@ var qrcode = function() {
 // ⚠️ REMPLACER par l'URL de VOTRE Web App Apps Script (celle qui finit par /exec)
 var API_URL = "https://script.google.com/macros/s/AKfycbzeWb2rh4RY-sAgQOkLXf95msAJHBdXq68HjieZgZyKS4xDp0KuD16uHiiX8hyWpbXXWg/exec";
 
-var APP_VERSION = "v123";   // repère de version visible (en-tête) pour confirmer le déploiement
+var APP_VERSION = "v125";   // repère de version visible (en-tête) pour confirmer le déploiement
 var APP = { auth:null, user:null, postes:[], regimes:{}, referentiels:{services:[],prestations:[],prix:{},parService:{}}, currentRegime:null };
 var LS_AUTH="sencsu_auth", LS_QUEUE="sencsu_queue", LS_BOOT="sencsu_boot";
 var deferredPrompt = null;
 
 function $(id){ return document.getElementById(id); }
+
+// ══════════════════ SCANNER QR (dos de la carte) ══════════════════
+var _qrStream=null, _qrRAF=null, _qrOnCode=null, _qrLibPromise=null;
+function _loadJsQR(){
+  if(window.jsQR) return Promise.resolve(window.jsQR);
+  if(_qrLibPromise) return _qrLibPromise;
+  _qrLibPromise=new Promise(function(resolve,reject){
+    var s=document.createElement("script");
+    s.src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js";
+    s.onload=function(){ window.jsQR ? resolve(window.jsQR) : reject(new Error("jsQR indisponible")); };
+    s.onerror=function(){ _qrLibPromise=null; reject(new Error("Chargement du scanner impossible (réseau).")); };
+    document.head.appendChild(s);
+  });
+  return _qrLibPromise;
+}
+// Extrait le code d'immatriculation depuis le contenu du QR (code brut, ou URL contenant le code)
+function _extraireCodeImmat(s){
+  s=String(s||"").trim(); if(!s) return "";
+  var m=s.match(/[A-Z]\d{4}[A-Z]\d{4}/i);               // ex. J7338D8764
+  if(m) return m[0].toUpperCase();
+  var mp=s.match(/[?&](?:code|codeimmatriculation|immatriculation|imm)=([^&#\s]+)/i);
+  if(mp){ try{ return decodeURIComponent(mp[1]).trim().toUpperCase(); }catch(e){ return mp[1].trim().toUpperCase(); } }
+  if(/^https?:\/\//i.test(s)){ var seg=s.split(/[?#]/)[0].split("/").filter(Boolean).pop()||""; if(seg) return seg.trim().toUpperCase(); }
+  return s.toUpperCase();
+}
+// Ouvre la caméra, lit un QR, puis appelle onCode(code). Secours : saisie manuelle.
+// Essaie plusieurs contraintes caméra (compat iPhone / Android / navigateurs variés)
+function _getCam(){
+  var essais=[ {video:{facingMode:{exact:"environment"}},audio:false},
+               {video:{facingMode:{ideal:"environment"}},audio:false},
+               {video:{facingMode:"environment"},audio:false},
+               {video:true,audio:false} ];
+  var i=0;
+  function suivant(){ return navigator.mediaDevices.getUserMedia(essais[i]).catch(function(err){ i++; if(i<essais.length) return suivant(); throw err; }); }
+  return suivant();
+}
+function _scanQR(onCode){
+  _qrOnCode=onCode;
+  var ov=$("qrScanner"); if(!ov) return;
+  ov.style.display="flex";
+  var v0=$("qrVideo"); if(v0) v0.style.display="";
+  var pb0=$("qrPhotoBtn"); if(pb0) pb0.disabled=false;
+  $("qrScanMsg").textContent="Démarrage de la caméra…";
+  // jsQR est requis pour les deux modes (caméra directe ET photo)
+  _loadJsQR().then(function(){
+    // La caméra en direct exige un contexte sécurisé (HTTPS) et l'API getUserMedia
+    if(!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+      return Promise.reject({ __photo:true });
+    }
+    return _getCam();
+  }).then(function(stream){
+    _qrStream=stream; var v=$("qrVideo"); v.srcObject=stream;
+    v.setAttribute("playsinline","true"); v.muted=true;
+    return v.play();
+  }).then(function(){
+    $("qrScanMsg").textContent="Placez le QR dans le cadre…";
+    _qrTick();
+  }).catch(function(e){
+    var v=$("qrVideo"); if(v) v.style.display="none";
+    if(!window.jsQR){
+      // Hors ligne : ni caméra ni photo ne peuvent décoder
+      $("qrScanMsg").textContent="Scanner indisponible hors ligne. Saisissez le code à la main.";
+      var pb=$("qrPhotoBtn"); if(pb) pb.disabled=true;
+      return;
+    }
+    // Caméra directe indisponible (iPhone, permission, navigateur intégré…) → mode photo (universel)
+    $("qrScanMsg").innerHTML="La caméra en direct n'est pas disponible ici.<br>Touchez <b>« 📸 Prendre une photo du QR »</b> ci-dessous.";
+  });
+}
+function _qrTick(){
+  if(!_qrStream){ return; }
+  var v=$("qrVideo");
+  if(v && v.readyState===v.HAVE_ENOUGH_DATA && window.jsQR && v.videoWidth){
+    var c=$("qrCanvas"), ctx=c.getContext("2d");
+    c.width=v.videoWidth; c.height=v.videoHeight;
+    ctx.drawImage(v,0,0,c.width,c.height);
+    try {
+      var img=ctx.getImageData(0,0,c.width,c.height);
+      var res=jsQR(img.data, img.width, img.height, { inversionAttempts:"attemptBoth" });
+      if(res && res.data){
+        var code=_extraireCodeImmat(res.data);
+        if(code){ var cb=_qrOnCode; _fermerScanQR(); if(cb) cb(code); return; }
+      }
+    } catch(e){}
+  }
+  _qrRAF=requestAnimationFrame(_qrTick);
+}
+function _fermerScanQR(){
+  if(_qrRAF){ cancelAnimationFrame(_qrRAF); _qrRAF=null; }
+  if(_qrStream){ try{ _qrStream.getTracks().forEach(function(t){ t.stop(); }); }catch(e){} _qrStream=null; }
+  var v=$("qrVideo"); if(v){ try{ v.pause(); v.srcObject=null; }catch(e){} }
+  var ov=$("qrScanner"); if(ov) ov.style.display="none";
+  _qrOnCode=null;
+}
+// Repli universel : prendre une PHOTO du QR (appareil photo natif) — marche sur tous les téléphones
+function _scanQRPhoto(){
+  var ov=$("qrScanner"); if(ov) ov.style.display="flex";
+  _loadJsQR().then(function(){
+    var f=$("qrFile"); if(!f) return;
+    f.value="";
+    f.onchange=function(){
+      var file=f.files && f.files[0]; if(!file) return;
+      $("qrScanMsg").textContent="Analyse de la photo…";
+      _scanQRDecodeImage(file).then(function(code){
+        if(code){ var cb=_qrOnCode; _fermerScanQR(); if(cb) cb(code); }
+        else { $("qrScanMsg").textContent="QR non détecté sur la photo. Reprenez-la bien cadrée et nette, ou saisissez le code."; }
+      }).catch(function(){ $("qrScanMsg").textContent="Lecture de l'image impossible. Saisissez le code à la main."; });
+    };
+    f.click();
+  }).catch(function(){ $("qrScanMsg").textContent="Scanner indisponible hors ligne. Saisissez le code à la main."; });
+}
+function _scanQRDecodeImage(file){
+  return new Promise(function(resolve,reject){
+    var reader=new FileReader();
+    reader.onload=function(){
+      var img=new Image();
+      img.onload=function(){
+        try{
+          var MAX=1600, w=img.width||0, h=img.height||0; if(!w||!h){ resolve(""); return; }
+          var sc=Math.min(1, MAX/Math.max(w,h));
+          var c=$("qrCanvas"), ctx=c.getContext("2d");
+          c.width=Math.round(w*sc); c.height=Math.round(h*sc);
+          ctx.drawImage(img,0,0,c.width,c.height);
+          var data=ctx.getImageData(0,0,c.width,c.height);
+          var r=jsQR(data.data,data.width,data.height,{ inversionAttempts:"attemptBoth" });
+          resolve(r && r.data ? _extraireCodeImmat(r.data) : "");
+        }catch(e){ reject(e); }
+      };
+      img.onerror=function(){ reject(new Error("image")); };
+      img.src=reader.result;
+    };
+    reader.onerror=function(){ reject(new Error("lecture")); };
+    reader.readAsDataURL(file);
+  });
+}
 // ── Navigation & bouton retour du téléphone ──
 // Pile d'états : chaque état est un écran {type:"screen",id} ou un mode ICP {type:"mode",mode}
 var _navStack = [];
@@ -3403,10 +3559,17 @@ function _blocVerifCSU(regimeKey){
   btn.addEventListener("click", function(){ _verifierCSU(regimeKey, inp, btn, msg, resultat, btnManuel); });
   inp.addEventListener("keydown", function(e){ if(e.key==="Enter"){ e.preventDefault(); btn.click(); } });
   ligne.appendChild(inp); ligne.appendChild(btn);
+  // Bouton SCAN du QR (prioritaire) : remplit le code puis lance la vérification.
+  var scanBtn=document.createElement("button"); scanBtn.type="button"; scanBtn.className="btn";
+  scanBtn.textContent="📷 Scanner le QR de la carte"; scanBtn.style.cssText="width:100%;margin-bottom:10px";
+  scanBtn.addEventListener("click", function(){ _scanQR(function(code){ inp.value=code; btn.click(); }); });
+  var sep=document.createElement("div"); sep.textContent="— ou saisir le code manuellement —";
+  sep.style.cssText="text-align:center;color:#999;font-size:11px;margin:0 0 8px";
+  wrap.appendChild(scanBtn); wrap.appendChild(sep);
   // Régimes à vérification : la saisie manuelle n'est JAMAIS proposée (pas de contournement).
   // On n'ajoute pas le bouton « Saisir les infos » ; btnManuel reste masqué.
   wrap.appendChild(ligne); wrap.appendChild(msg); wrap.appendChild(resultat);
-  if(!navigator.onLine){ btn.disabled=true; msg.style.color="#c0392b"; msg.textContent="📴 Hors ligne : la vérification est indisponible. La facturation n'est possible qu'une fois le réseau revenu."; }
+  if(!navigator.onLine){ btn.disabled=true; scanBtn.disabled=true; msg.style.color="#c0392b"; msg.textContent="📴 Hors ligne : la vérification est indisponible. La facturation n'est possible qu'une fois le réseau revenu."; }
   return wrap;
 }
 
@@ -5739,11 +5902,14 @@ function _ctbRenderPatient(){
       '</div></div>';
   } else {
     box.innerHTML='<div class="ctb-card"><div class="ctb-label">PATIENT</div>'+
+      '<button class="btn" type="button" id="ctbScan" style="width:100%">📷 Scanner le QR de la carte</button>'+
+      '<div style="text-align:center;color:#999;font-size:11px;margin:9px 0 2px">— ou saisir le code manuellement —</div>'+
       '<label style="font-size:12px;color:#555">Code d\'immatriculation</label>'+
       '<input id="ctbCode" type="text" placeholder="EX. V8658Y2605" value="'+_ctbEsc(APP._ctb.code||"")+'" style="width:100%;text-transform:uppercase;font-weight:700;letter-spacing:.5px">'+
       '<button class="btn" type="button" id="ctbVerif" style="width:100%;margin-top:10px">🛡️ Contrôler l\'éligibilité</button>'+
       '<div id="ctbVerifMsg" style="font-size:12.5px;margin-top:8px"></div><div id="ctbManuelWrap"></div>'+
       '</div>';
+    $("ctbScan").onclick=function(){ _scanQR(function(code){ var el=$("ctbCode"); if(el) el.value=code; APP._ctb.code=code; _ctbVerifier(); }); };
     $("ctbVerif").onclick=function(){ _ctbVerifier(); };
     $("ctbCode").addEventListener("keydown", function(e){ if(e.key==="Enter"){ e.preventDefault(); _ctbVerifier(); } });
   }
